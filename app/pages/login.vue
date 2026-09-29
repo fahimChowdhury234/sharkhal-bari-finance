@@ -1,5 +1,6 @@
 <script setup lang="ts">
 definePageMeta({ layout: false })
+useHead({ title: 'Sign in' })
 
 const { user, signIn } = useAuth()
 const router = useRouter()
@@ -10,6 +11,7 @@ if (user.value) {
 
 const email = ref('')
 const password = ref('')
+const showPassword = ref(false)
 const error = ref('')
 const loading = ref(false)
 
@@ -24,6 +26,10 @@ async function handleSubmit() {
     const code = (err as { code?: string })?.code
     if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
       error.value = 'Incorrect email or password.'
+    } else if (code === 'auth/too-many-requests') {
+      error.value = 'Too many attempts. Please wait a moment and try again.'
+    } else if (code === 'auth/network-request-failed') {
+      error.value = 'Network error. Check your connection and try again.'
     } else {
       error.value = 'Sign in failed. Please try again.'
     }
@@ -35,21 +41,24 @@ async function handleSubmit() {
 
 <template>
   <div class="login-shell">
-    <div class="login-card panel pad">
-      <div class="brand-row" style="margin-bottom: 24px;">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" role="img" aria-hidden="true">
-            <path d="M5 18.5C5 11.5 8.2 8 15.4 5.2c1.5-.6 2.9-1.1 3.6-1.1-3 1.5-4.9 4.5-6.2 8-1.6 4.3-3.3 6.7-7.8 7.5z" />
-            <path d="M4.5 19.5C8.9 18.6 11 16.3 12.9 11c1.4-3.8 3.8-6.5 7-7.8" />
-          </svg>
+    <main class="login-card">
+      <div class="brand">
+        <span class="brand-mark"><AppIcon name="leaf" :size="20" /></span>
+        <span class="brand-copy">
+          <span class="brand-name">Sharkhal Bari</span>
+          <span class="brand-sub">Household finance</span>
         </span>
-        <p class="brand-wordmark">Sharkhal Bari Finance</p>
       </div>
 
-      <h1 style="font-size: 1.25rem; font-weight: 600; margin-bottom: 4px;">Sign in</h1>
-      <p class="muted" style="margin-bottom: 24px;">Enter your credentials to continue</p>
+      <div class="login-heading">
+        <h1>Welcome back</h1>
+        <p class="muted">Sign in to manage members, income, and expense.</p>
+      </div>
 
-      <p v-if="error" class="pill orange" style="margin-bottom: 16px;">{{ error }}</p>
+      <div v-if="error" class="alert alert-error" role="alert">
+        <AppIcon name="alert" :size="18" />
+        <span>{{ error }}</span>
+      </div>
 
       <form class="form" @submit.prevent="handleSubmit">
         <div class="field">
@@ -60,42 +69,39 @@ async function handleSubmit() {
             type="email"
             placeholder="you@example.com"
             autocomplete="email"
+            inputmode="email"
             required
           >
         </div>
 
         <div class="field">
           <label for="login-password">Password</label>
-          <input
-            id="login-password"
-            v-model="password"
-            type="password"
-            placeholder="••••••••"
-            autocomplete="current-password"
-            required
-          >
+          <div class="input-affix trailing">
+            <input
+              id="login-password"
+              v-model="password"
+              :type="showPassword ? 'text' : 'password'"
+              placeholder="••••••••"
+              autocomplete="current-password"
+              required
+            >
+            <button
+              class="affix-btn"
+              type="button"
+              :aria-label="showPassword ? 'Hide password' : 'Show password'"
+              :aria-pressed="showPassword"
+              @click="showPassword = !showPassword"
+            >
+              <AppIcon :name="showPassword ? 'eyeOff' : 'eye'" :size="18" />
+            </button>
+          </div>
         </div>
 
-        <button class="btn primary" type="submit" :disabled="loading" style="width: 100%; margin-top: 8px;">
+        <button class="btn primary block lg" type="submit" :disabled="loading">
+          <span v-if="loading" class="btn-spinner" aria-hidden="true" />
           {{ loading ? 'Signing in…' : 'Sign in' }}
         </button>
       </form>
-    </div>
+    </main>
   </div>
 </template>
-
-<style scoped>
-.login-shell {
-  min-height: 100dvh;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg);
-  padding: 24px;
-}
-
-.login-card {
-  width: 100%;
-  max-width: 400px;
-}
-</style>

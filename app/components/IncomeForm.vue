@@ -1,5 +1,7 @@
 <script setup lang="ts">
-interface IncomeFormValue {
+import { todayIso } from '~/utils/formatDate'
+
+type IncomeFormValue = {
   source: string
   category: string
   amount: number
@@ -20,6 +22,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'submit', value: IncomeFormValue): void
+  (event: 'cancel'): void
 }>()
 
 function createDefaults(): IncomeFormValue {
@@ -28,7 +31,7 @@ function createDefaults(): IncomeFormValue {
     category: '',
     amount: 0,
     annualDue: 0,
-    receivedAt: new Date().toISOString().slice(0, 10),
+    receivedAt: todayIso(),
     receivedBy: '',
     notes: ''
   }
@@ -70,12 +73,18 @@ function handleSubmit() {
 
       <div class="field">
         <label for="income-amount">Amount</label>
-        <input id="income-amount" v-model="form.amount" type="number" min="0" step="1" required>
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="income-amount" v-model="form.amount" type="number" inputmode="numeric" min="0" step="1" required>
+        </div>
       </div>
 
       <div class="field">
         <label for="income-annual-due">Annual subscription amount</label>
-        <input id="income-annual-due" v-model="form.annualDue" type="number" min="0" step="1" placeholder="1200">
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="income-annual-due" v-model="form.annualDue" type="number" inputmode="numeric" min="0" step="1" placeholder="1200">
+        </div>
       </div>
 
       <div class="field">
@@ -94,9 +103,12 @@ function handleSubmit() {
       <textarea id="income-notes" v-model="form.notes" placeholder="What this income was for"></textarea>
     </div>
 
-    <div class="button-row">
+    <div class="form-actions">
+      <button class="btn secondary" type="button" :disabled="busy" @click="emit('cancel')">
+        Cancel
+      </button>
       <button class="btn primary" type="submit" :disabled="busy">
-        {{ busy ? 'Saving...' : submitLabel }}
+        {{ busy ? 'Saving…' : submitLabel }}
       </button>
     </div>
   </form>

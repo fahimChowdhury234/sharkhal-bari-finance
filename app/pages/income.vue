@@ -2,23 +2,29 @@
 import type { IncomeRecord } from '~/types/finance'
 import { confirmDelete } from '~/utils/confirmDelete'
 import { downloadCsv } from '~/utils/exportCsv'
-import { formatDisplayDate } from '~/utils/formatDate'
+import { formatDisplayDate, todayIso } from '~/utils/formatDate'
+import { formatMoney, formatOptionalMoney } from '~/utils/formatMoney'
+import { dateSortOptions, sortByDate, type DateSortOrder } from '~/utils/sortByDate'
 
 const { items, load, createOne, updateOne, removeOne, pending, error } = useCollectionApi<IncomeRecord>('income')
+const toast = useToast()
+const route = useRoute()
+const router = useRouter()
 
 const formKey = ref(0)
 const saving = ref(false)
 const editing = ref<IncomeRecord | null>(null)
-const notice = ref('')
 const drawerOpen = ref(false)
 const receivedByFilter = ref('')
 const initialLoad = ref(false)
-
-const money = new Intl.NumberFormat('en-BD', {
-  maximumFractionDigits: 0
-})
+const dateSort = ref<DateSortOrder>('oldest')
 
 onMounted(async () => {
+  if (route.query.new) {
+    openAddDrawer()
+    router.replace({ query: {} })
+  }
+
   await load()
   initialLoad.value = true
 })
@@ -32,30 +38,24 @@ const filteredItems = computed(() => {
   return items.value.filter((entry) => entry.receivedBy.toLowerCase().includes(query))
 })
 
+const sortedItems = computed(() => sortByDate(filteredItems.value, 'receivedAt', dateSort.value))
+
+function toggleDateSort() {
+  dateSort.value = dateSort.value === 'newest' ? 'oldest' : 'newest'
+}
+
 const totalAmount = computed(() => filteredItems.value.reduce((sum, entry) => sum + entry.amount, 0))
 const totalAnnualSubscription = computed(() => filteredItems.value.reduce((sum, entry) => sum + (entry.annualDue ?? 0), 0))
-
-function formatMoney(amount: number) {
-  return `৳${money.format(amount)}`
-}
-
-function formatOptionalMoney(amount?: number) {
-  return typeof amount === 'number' ? formatMoney(amount) : '—'
-}
-
-function formatDate(value?: string) {
-  return formatDisplayDate(value)
-}
 
 function clearReceivedByFilter() {
   receivedByFilter.value = ''
 }
 
 function exportIncomeCsv() {
-  const rows = filteredItems.value.map((entry) => [
+  const rows = sortedItems.value.map((entry) => [
     entry.source,
     entry.receivedBy,
-    formatDate(entry.receivedAt),
+    formatDisplayDate(entry.receivedAt),
     entry.amount,
     entry.annualDue ?? '',
   ])
@@ -68,7 +68,7 @@ function exportIncomeCsv() {
   ])
 
   downloadCsv(
-    `income-${new Date().toISOString().slice(0, 10)}.csv`,
+    `income-${todayIso()}.csv`,
     ['Source', 'Received by', 'Date', 'Amount', 'Annual subscription'],
     rows
   )
@@ -98,120 +98,195 @@ function closeDrawer() {
 
 async function handleSubmit(payload: Record<string, unknown>) {
   saving.value = true
-  notice.value = ''
 
   try {
     if (editing.value) {
       await updateOne(editing.value.id, payload)
-      notice.value = 'Income updated.'
+      toast.success('Income updated.')
     } else {
       await createOne(payload)
-      notice.value = 'Income added.'
+      toast.success('Income added.')
     }
 
     closeDrawer()
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not save income. Please try again.'))
   } finally {
     saving.value = false
   }
 }
 
 async function handleDelete(entry: IncomeRecord) {
-  if (!(await confirmDelete(`Delete income entry from ${entry.source}?`))) {
+  if (!(await confirmDelete(`Delete the income entry from ${entry.source}?`))) {
     return
   }
 
-  await removeOne(entry.id)
-  if (editing.value?.id === entry.id) {
-    closeDrawer()
+  try {
+    await removeOne(entry.id)
+    toast.success('Income deleted.')
+    if (editing.value?.id === entry.id) {
+      closeDrawer()
+    }
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not delete income. Please try again.'))
   }
 }
 </script>
 
 <template>
-  <div class="grid cols-1">
-    <section class="panel pad">
-      <div class="toolbar">
-        <div>
-          <h2 class="section-title">Income entries</h2>
-          <p class="muted">Record money received from members or other sources</p>
-        </div>
-        <div class="button-row">
-          <button class="btn ghost" type="button" @click="exportIncomeCsv">Download CSV</button>
-          <button class="btn primary" type="button" @click="openAddDrawer">Add income</button>
-        </div>
-      </div>
+  <div class="stack">
+    <section class="stat-grid cols-3" aria-label="Income summary">
+      <StatCard
+        label="Total received"
+        :value="formatMoney(totalAmount)"
+        :hint="receivedByFilter ? 'Matching the current filter' : 'All income entries'"
+        icon="income"
+      />
+      <StatCard
+        label="Entries"
+        :value="String(filteredItems.length)"
+        :hint="receivedByFilter ? `of ${items.length} total` : 'Recorded this account'"
+        icon="calendar"
+        tone="neutral"
+      />
+      <StatCard
+        label="Annual subscription"
+        :value="formatMoney(totalAnnualSubscription)"
+        hint="Sum of annual amounts"
+        icon="wallet"
+        tone="info"
+      />
+    </section>
 
-      <div class="toolbar" style="margin-top: 10px; align-items: end;">
-        <div class="field" style="max-width: 360px; width: 100%;">
-          <label for="income-received-by-filter">Filter by Received by</label>
-          <input
-            id="income-received-by-filter"
-            v-model="receivedByFilter"
-            type="text"
-            placeholder="Type a name..."
-          >
+    <section class="card">
+      <header class="card-header">
+        <div>
+          <h2 class="card-title">Income entries</h2>
+          <p class="card-subtitle">Money received from members or other sources</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn secondary" type="button" :disabled="!sortedItems.length" @click="exportIncomeCsv">
+            <AppIcon name="download" :size="16" />
+            <span>CSV</span>
+          </button>
+          <button class="btn primary" type="button" @click="openAddDrawer">
+            <AppIcon name="plus" :size="16" />
+            <span>Add income</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="filter-bar">
+        <div class="field grow">
+          <label for="income-received-by-filter">Received by</label>
+          <div class="input-affix">
+            <span class="affix" aria-hidden="true"><AppIcon name="search" :size="16" /></span>
+            <input
+              id="income-received-by-filter"
+              v-model="receivedByFilter"
+              type="search"
+              placeholder="Filter by collector name…"
+              autocomplete="off"
+            >
+          </div>
+        </div>
+        <div class="field">
+          <label for="income-date-sort">Sort by date</label>
+          <select id="income-date-sort" v-model="dateSort">
+            <option v-for="option in dateSortOptions" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </option>
+          </select>
         </div>
         <button v-if="receivedByFilter" class="btn ghost" type="button" @click="clearReceivedByFilter">
-          Clear filter
+          Clear
         </button>
       </div>
-
-      <p v-if="notice" class="pill" style="margin-bottom: 16px;">{{ notice }}</p>
 
       <LoadingState
         v-if="pending || !initialLoad"
         label="Loading income"
-        subtitle="Fetching the latest records from Firestore"
+        subtitle="Fetching the latest records"
       />
-      <p v-else-if="error" class="empty">{{ error }}</p>
-      <div v-else-if="filteredItems.length" class="table-wrap">
-        <table>
+      <EmptyState v-else-if="error" tone="error" title="Couldn't load income" :description="error" />
+      <div v-else-if="sortedItems.length" class="table-wrap">
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Source</th>
-              <th>Received by</th>
-              <th>Date</th>
-              <th>Amount</th>
-              <th>Annual subscription</th>
-              <th />
+              <th scope="col">Source</th>
+              <th scope="col">Received by</th>
+              <th scope="col" :aria-sort="dateSort === 'newest' ? 'descending' : 'ascending'">
+                <button
+                  class="th-sort"
+                  type="button"
+                  :title="dateSort === 'newest' ? 'Showing newest first — click for oldest first' : 'Showing oldest first — click for newest first'"
+                  @click="toggleDateSort"
+                >
+                  Date
+                  <AppIcon :name="dateSort === 'newest' ? 'arrowDown' : 'arrowUp'" :size="14" />
+                </button>
+              </th>
+              <th scope="col" class="num">Amount</th>
+              <th scope="col" class="num">Annual sub.</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="entry in filteredItems" :key="entry.id">
-              <td>
+            <tr v-for="entry in sortedItems" :key="entry.id">
+              <td class="cell-primary">
                 <strong>{{ entry.source }}</strong>
-                <div class="muted">{{ entry.category }}</div>
+                <span class="muted">{{ entry.category }}</span>
               </td>
-              <td>{{ entry.receivedBy }}</td>
-              <td>{{ formatDate(entry.receivedAt) }}</td>
-              <td>{{ formatMoney(entry.amount) }}</td>
-              <td>{{ formatOptionalMoney(entry.annualDue) }}</td>
-              <td>
-                <div class="button-row">
-                  <button class="btn ghost" type="button" @click="openEditDrawer(entry)">Edit</button>
-                  <button class="btn danger" type="button" @click="handleDelete(entry)">Delete</button>
+              <td data-label="Received by">{{ entry.receivedBy }}</td>
+              <td data-label="Date" class="nowrap">{{ formatDisplayDate(entry.receivedAt) }}</td>
+              <td data-label="Amount" class="num"><strong>{{ formatMoney(entry.amount) }}</strong></td>
+              <td data-label="Annual sub." class="num">{{ formatOptionalMoney(entry.annualDue) }}</td>
+              <td class="cell-actions">
+                <div class="row-actions">
+                  <button class="btn sm ghost" type="button" @click="openEditDrawer(entry)">
+                    <AppIcon name="edit" :size="15" />
+                    <span>Edit</span>
+                  </button>
+                  <button class="btn sm danger" type="button" @click="handleDelete(entry)">
+                    <AppIcon name="trash" :size="15" />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </td>
             </tr>
-            <tr class="table-total">
-              <td colspan="3"><strong>Total</strong></td>
-              <td><strong>{{ formatMoney(totalAmount) }}</strong></td>
-              <td><strong>{{ formatMoney(totalAnnualSubscription) }}</strong></td>
-              <td />
-            </tr>
           </tbody>
+          <tfoot>
+            <tr class="table-total">
+              <th scope="row" colspan="3">Total</th>
+              <td data-label="Amount" class="num">{{ formatMoney(totalAmount) }}</td>
+              <td data-label="Annual sub." class="num">{{ formatMoney(totalAnnualSubscription) }}</td>
+              <td class="cell-actions" />
+            </tr>
+          </tfoot>
         </table>
       </div>
-      <p v-else class="empty">
-        {{ receivedByFilter ? 'No income matches this filter.' : 'No income yet. Add the first payment on the left.' }}
-      </p>
+      <EmptyState
+        v-else-if="receivedByFilter"
+        icon="search"
+        title="No matching income"
+        :description="`Nothing was received by “${receivedByFilter}”.`"
+      >
+        <button class="btn secondary" type="button" @click="clearReceivedByFilter">Clear filter</button>
+      </EmptyState>
+      <EmptyState v-else icon="income" title="No income yet" description="Record the first collection to get started.">
+        <button class="btn primary" type="button" @click="openAddDrawer">
+          <AppIcon name="plus" :size="16" />
+          <span>Add income</span>
+        </button>
+      </EmptyState>
     </section>
   </div>
 
   <SideDrawer
     v-model="drawerOpen"
+    :kicker="editing ? 'Edit record' : 'New record'"
     :title="editing ? 'Edit income' : 'Add income'"
-    description="Record money received from members or other sources"
+    description="Money received from members or other sources"
     @close="resetForm"
   >
     <IncomeForm
@@ -220,6 +295,7 @@ async function handleDelete(entry: IncomeRecord) {
       :busy="saving"
       :submit-label="editing ? 'Update income' : 'Add income'"
       @submit="handleSubmit"
+      @cancel="closeDrawer"
     />
   </SideDrawer>
 </template>

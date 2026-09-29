@@ -2,7 +2,7 @@
 import type { Account } from '~/types/finance'
 import { confirmDelete } from '~/utils/confirmDelete'
 import { countLegacyDocs, migrateLegacyAccount } from '~/utils/migrateLegacyAccount'
-import { formatDisplayDate } from '~/utils/formatDate'
+import { formatDisplayDate, todayIso } from '~/utils/formatDate'
 
 const {
   items: accounts,
@@ -15,11 +15,11 @@ const {
 } = useAccounts()
 const { activeAccountId, setActiveAccount } = useActiveAccount()
 const nuxtApp = useNuxtApp()
+const toast = useToast()
 
 const drawerOpen = ref(false)
 const editing = ref<Account | null>(null)
 const saving = ref(false)
-const notice = ref('')
 const initialLoad = ref(false)
 
 const legacyDocCount = ref(0)
@@ -28,8 +28,8 @@ const migrating = ref(false)
 function createDefaults() {
   return {
     label: '',
-    startDate: new Date().toISOString().slice(0, 10),
-    endDate: new Date().toISOString().slice(0, 10),
+    startDate: todayIso(),
+    endDate: todayIso(),
     isActive: false
   }
 }
@@ -76,8 +76,12 @@ function closeDrawer() {
 }
 
 async function handleSubmit() {
+  if (form.endDate < form.startDate) {
+    toast.error('End date must be on or after the start date.')
+    return
+  }
+
   saving.value = true
-  notice.value = ''
 
   try {
     const payload = {
@@ -89,16 +93,18 @@ async function handleSubmit() {
 
     if (editing.value) {
       await updateOne(editing.value.id, payload)
-      notice.value = 'Account updated.'
+      toast.success('Account updated.')
     } else {
       const id = await createOne(payload)
-      notice.value = 'Account created.'
+      toast.success('Account created.')
       if (form.isActive && id) {
         setActiveAccount(id)
       }
     }
 
     closeDrawer()
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not save account. Please try again.'))
   } finally {
     saving.value = false
   }
@@ -109,15 +115,20 @@ async function handleDelete(account: Account) {
     return
   }
 
-  await removeOne(account.id)
-  if (activeAccountId.value === account.id) {
-    setActiveAccount(null)
+  try {
+    await removeOne(account.id)
+    toast.success('Account deleted.')
+    if (activeAccountId.value === account.id) {
+      setActiveAccount(null)
+    }
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not delete account. Please try again.'))
   }
 }
 
 function handleSetActive(account: Account) {
   setActiveAccount(account.id)
-  notice.value = `Switched to ${account.label}.`
+  toast.info(`Switched to ${account.label}.`)
 }
 
 async function handleMigrate() {
@@ -127,12 +138,13 @@ async function handleMigrate() {
   }
 
   migrating.value = true
-  notice.value = ''
 
   try {
     const migrated = await migrateLegacyAccount(firestore, activeAccountId.value)
     legacyDocCount.value = await countLegacyDocs(firestore)
-    notice.value = `Migrated ${migrated} record(s) into the active account.`
+    toast.success(`Migrated ${migrated} record(s) into the active account.`)
+  } catch (err) {
+    toast.error(errorMessage(err, 'Migration failed. Please try again.'))
   } finally {
     migrating.value = false
   }
@@ -140,102 +152,126 @@ async function handleMigrate() {
 </script>
 
 <template>
-  <div class="grid cols-1">
-    <section class="panel pad">
-      <div class="toolbar">
+  <div class="stack">
+    <section class="card">
+      <header class="card-header">
         <div>
-          <h2 class="section-title">Yearly accounts</h2>
-          <p class="muted">Each account keeps its own members, income, and expense records</p>
+          <h2 class="card-title">Yearly accounts</h2>
+          <p class="card-subtitle">Each account keeps its own members, income, and expense records</p>
         </div>
-        <div class="button-row">
-          <button class="btn primary" type="button" @click="openAddDrawer">New account</button>
+        <div class="header-actions">
+          <button class="btn primary" type="button" @click="openAddDrawer">
+            <AppIcon name="plus" :size="16" />
+            <span>New account</span>
+          </button>
         </div>
-      </div>
-
-      <p v-if="notice" class="pill" style="margin-bottom: 16px;">{{ notice }}</p>
+      </header>
 
       <LoadingState
         v-if="pending || !initialLoad"
         label="Loading accounts"
-        subtitle="Fetching the latest records from Firestore"
+        subtitle="Fetching the latest records"
       />
-      <p v-else-if="error" class="empty">{{ error }}</p>
+      <EmptyState v-else-if="error" tone="error" title="Couldn't load accounts" :description="error" />
       <div v-else-if="accounts.length" class="table-wrap">
-        <table>
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Label</th>
-              <th>Date range</th>
-              <th>Status</th>
-              <th />
+              <th scope="col">Label</th>
+              <th scope="col">Date range</th>
+              <th scope="col">Status</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="account in accounts" :key="account.id">
-              <td><strong>{{ account.label }}</strong></td>
-              <td>{{ formatDisplayDate(account.startDate) }} &ndash; {{ formatDisplayDate(account.endDate) }}</td>
-              <td>
-                <span class="pill" :class="{ orange: activeAccountId !== account.id }">
-                  {{ activeAccountId === account.id ? 'Active (viewing)' : 'Not selected' }}
+            <tr v-for="account in accounts" :key="account.id" :class="{ 'is-current': activeAccountId === account.id }">
+              <td class="cell-primary">
+                <strong>{{ account.label }}</strong>
+                <span v-if="account.isActive" class="muted">Default account</span>
+              </td>
+              <td data-label="Date range" class="nowrap">
+                {{ formatDisplayDate(account.startDate) }} – {{ formatDisplayDate(account.endDate) }}
+              </td>
+              <td data-label="Status">
+                <span class="badge" :class="activeAccountId === account.id ? 'badge-success' : 'badge-neutral'">
+                  {{ activeAccountId === account.id ? 'Viewing now' : 'Not selected' }}
                 </span>
               </td>
-              <td>
-                <div class="button-row">
+              <td class="cell-actions">
+                <div class="row-actions">
                   <button
-                    class="btn ghost"
+                    v-if="activeAccountId !== account.id"
+                    class="btn sm secondary"
                     type="button"
-                    :disabled="activeAccountId === account.id"
                     @click="handleSetActive(account)"
                   >
-                    Switch to this
+                    Switch
                   </button>
-                  <button class="btn ghost" type="button" @click="openEditDrawer(account)">Edit</button>
-                  <button class="btn danger" type="button" @click="handleDelete(account)">Delete</button>
+                  <button class="btn sm ghost" type="button" @click="openEditDrawer(account)">
+                    <AppIcon name="edit" :size="15" />
+                    <span>Edit</span>
+                  </button>
+                  <button class="btn sm danger" type="button" @click="handleDelete(account)">
+                    <AppIcon name="trash" :size="15" />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else class="empty">No accounts yet. Create one for the current cycle, e.g. "2025-2026".</p>
+      <EmptyState
+        v-else
+        icon="calendar"
+        title="No accounts yet"
+        description="Create one for the current cycle, for example “2025-2026”."
+      >
+        <button class="btn primary" type="button" @click="openAddDrawer">
+          <AppIcon name="plus" :size="16" />
+          <span>New account</span>
+        </button>
+      </EmptyState>
     </section>
 
-    <section v-if="legacyDocCount > 0" class="panel pad">
-      <h2 class="section-title">Migrate existing data</h2>
-      <p class="muted">
-        Found {{ legacyDocCount }} record(s) in the old shared members/income/expense collections.
-        Migrating copies them into the currently selected account below &mdash; it does not delete
-        the originals, so it's safe to re-run or verify before removing them manually later.
-      </p>
-      <div class="button-row" style="margin-top: 12px;">
-        <button
-          class="btn primary"
-          type="button"
-          :disabled="!activeAccountId || migrating"
-          @click="handleMigrate"
-        >
-          {{ migrating ? 'Migrating...' : 'Migrate legacy data into active account' }}
-        </button>
+    <section v-if="legacyDocCount > 0" class="card callout">
+      <span class="callout-icon"><AppIcon name="info" :size="20" /></span>
+      <div class="callout-body">
+        <h2 class="card-title">Migrate existing data</h2>
+        <p class="muted">
+          Found {{ legacyDocCount }} record(s) in the old shared members/income/expense collections.
+          Migrating copies them into the currently selected account — it does not delete the originals,
+          so it's safe to re-run or verify before removing them manually later.
+        </p>
+        <div class="callout-actions">
+          <button
+            class="btn primary"
+            type="button"
+            :disabled="!activeAccountId || migrating"
+            @click="handleMigrate"
+          >
+            {{ migrating ? 'Migrating…' : 'Migrate into active account' }}
+          </button>
+          <span v-if="!activeAccountId" class="muted">Select or create an account above first.</span>
+        </div>
       </div>
-      <p v-if="!activeAccountId" class="muted" style="margin-top: 8px;">
-        Select or create an account above first.
-      </p>
     </section>
   </div>
 
   <SideDrawer
     v-model="drawerOpen"
+    :kicker="editing ? 'Edit account' : 'New account'"
     :title="editing ? 'Edit account' : 'New account'"
     description="Define the yearly cycle for this account"
     @close="closeDrawer"
   >
     <form class="form" @submit.prevent="handleSubmit">
-      <div class="form-grid">
-        <div class="field">
-          <label for="account-label">Label</label>
-          <input id="account-label" v-model="form.label" type="text" placeholder="2025-2026" required>
-        </div>
+      <div class="field">
+        <label for="account-label">Label</label>
+        <input id="account-label" v-model="form.label" type="text" placeholder="2025-2026" required>
+      </div>
 
+      <div class="form-grid">
         <div class="field">
           <label for="account-start">Start date</label>
           <input id="account-start" v-model="form.startDate" type="date" required>
@@ -243,20 +279,22 @@ async function handleMigrate() {
 
         <div class="field">
           <label for="account-end">End date</label>
-          <input id="account-end" v-model="form.endDate" type="date" required>
-        </div>
-
-        <div class="field">
-          <label for="account-active">
-            <input id="account-active" v-model="form.isActive" type="checkbox">
-            Mark as default active account
-          </label>
+          <input id="account-end" v-model="form.endDate" type="date" :min="form.startDate" required>
         </div>
       </div>
 
-      <div class="button-row">
+      <label class="checkbox" for="account-active">
+        <input id="account-active" v-model="form.isActive" type="checkbox">
+        <span>
+          <strong>Default active account</strong>
+          <span class="muted">Opened automatically on devices with no account selected</span>
+        </span>
+      </label>
+
+      <div class="form-actions">
+        <button class="btn secondary" type="button" :disabled="saving" @click="closeDrawer">Cancel</button>
         <button class="btn primary" type="submit" :disabled="saving">
-          {{ saving ? 'Saving...' : (editing ? 'Update account' : 'Create account') }}
+          {{ saving ? 'Saving…' : (editing ? 'Update account' : 'Create account') }}
         </button>
       </div>
     </form>

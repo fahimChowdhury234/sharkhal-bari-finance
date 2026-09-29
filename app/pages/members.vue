@@ -2,6 +2,8 @@
 import type { IncomeRecord, MemberRecord } from '~/types/finance'
 import { confirmDelete } from '~/utils/confirmDelete'
 import { downloadCsv } from '~/utils/exportCsv'
+import { todayIso } from '~/utils/formatDate'
+import { formatMoney } from '~/utils/formatMoney'
 
 const {
   items: members,
@@ -22,21 +24,22 @@ const {
 const formKey = ref(0)
 const saving = ref(false)
 const editing = ref<MemberRecord | null>(null)
-const notice = ref('')
 const drawerOpen = ref(false)
 const initialLoad = ref(false)
-const money = new Intl.NumberFormat('en-BD', {
-  maximumFractionDigits: 0
-})
+const search = ref('')
+const toast = useToast()
+const route = useRoute()
+const router = useRouter()
 
 onMounted(async () => {
+  if (route.query.new) {
+    openAddDrawer()
+    router.replace({ query: {} })
+  }
+
   await Promise.all([loadMembers(), loadIncome()])
   initialLoad.value = true
 })
-
-function formatMoney(amount: number) {
-  return `৳${money.format(amount)}`
-}
 
 function normalizeName(value?: string | null) {
   return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
@@ -114,12 +117,43 @@ function getEditValues(member: MemberRecord) {
   }
 }
 
+const memberRows = computed(() => members.value.map((member) => ({
+  member,
+  summary: getMemberPaymentSummary(member)
+})))
+
+const filteredRows = computed(() => {
+  const query = normalizeName(search.value)
+  if (!query) {
+    return memberRows.value
+  }
+
+  return memberRows.value.filter(({ member }) =>
+    normalizeName(member.name).includes(query) || (member.phone ?? '').includes(query)
+  )
+})
+
+const totals = computed(() => memberRows.value.reduce(
+  (acc, { member, summary }) => {
+    acc.due += summary.due
+    acc.paid += summary.paidAmount
+    if (member.status === 'active') acc.active += 1
+    if (summary.status === 'Paid') acc.fullyPaid += 1
+    return acc
+  },
+  { due: 0, paid: 0, active: 0, fullyPaid: 0 }
+))
+
+function statusTone(status: string) {
+  if (status === 'Paid') return 'success'
+  if (status === 'Due') return 'warning'
+  return 'neutral'
+}
+
 const editingValues = computed(() => (editing.value ? getEditValues(editing.value) : undefined))
 
 function exportMembersCsv() {
-  const rows = members.value.map((member) => {
-    const summary = getMemberPaymentSummary(member)
-
+  const rows = memberRows.value.map(({ member, summary }) => {
     return [
       member.name,
       formatContact(member),
@@ -130,7 +164,7 @@ function exportMembersCsv() {
   })
 
   downloadCsv(
-    `members-${new Date().toISOString().slice(0, 10)}.csv`,
+    `members-${todayIso()}.csv`,
     ['Name', 'Contact', 'Annual Fee', 'Paid', 'Due'],
     rows
   )
@@ -160,18 +194,19 @@ function closeDrawer() {
 
 async function handleSubmit(payload: Record<string, unknown>) {
   saving.value = true
-  notice.value = ''
 
   try {
     if (editing.value) {
       await updateOne(editing.value.id, payload)
-      notice.value = 'Member updated.'
+      toast.success('Member updated.')
     } else {
       await createOne(payload)
-      notice.value = 'Member added.'
+      toast.success('Member added.')
     }
 
     closeDrawer()
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not save member. Please try again.'))
   } finally {
     saving.value = false
   }
@@ -182,9 +217,14 @@ async function handleDelete(member: MemberRecord) {
     return
   }
 
-  await removeOne(member.id)
-  if (editing.value?.id === member.id) {
-    closeDrawer()
+  try {
+    await removeOne(member.id)
+    toast.success('Member deleted.')
+    if (editing.value?.id === member.id) {
+      closeDrawer()
+    }
+  } catch (err) {
+    toast.error(errorMessage(err, 'Could not delete member. Please try again.'))
   }
 }
 
@@ -193,75 +233,155 @@ const loading = computed(() => membersPending.value || incomePending.value)
 </script>
 
 <template>
-  <div class="grid cols-1">
-    <section class="panel pad">
-      <div class="toolbar">
-        <div>
-          <h2 class="section-title">Members</h2>
-          <p class="muted">Track household members and their dues</p>
-        </div>
-        <div class="button-row">
-          <button class="btn ghost" type="button" @click="exportMembersCsv">Download CSV</button>
-          <button class="btn primary" type="button" @click="openAddDrawer">Add member</button>
-        </div>
-      </div>
+  <div class="stack">
+    <section class="stat-grid" aria-label="Members summary">
+      <StatCard
+        label="Members"
+        :value="String(members.length)"
+        :hint="`${totals.active} active`"
+        icon="users"
+      />
+      <StatCard
+        label="Fully paid"
+        :value="String(totals.fullyPaid)"
+        :hint="`of ${members.length} members`"
+        icon="check"
+        tone="info"
+      />
+      <StatCard
+        label="Collected"
+        :value="formatMoney(totals.paid)"
+        hint="Subscription payments"
+        icon="income"
+        tone="neutral"
+      />
+      <StatCard
+        label="Outstanding"
+        :value="formatMoney(totals.due)"
+        hint="Still to collect"
+        icon="wallet"
+        tone="accent"
+      />
+    </section>
 
-      <p v-if="notice" class="pill" style="margin-bottom: 16px;">{{ notice }}</p>
+    <section class="card">
+      <header class="card-header">
+        <div>
+          <h2 class="card-title">Member list</h2>
+          <p class="card-subtitle">Household members and their dues</p>
+        </div>
+        <div class="header-actions">
+          <button class="btn secondary" type="button" :disabled="!members.length" @click="exportMembersCsv">
+            <AppIcon name="download" :size="16" />
+            <span>CSV</span>
+          </button>
+          <button class="btn primary" type="button" @click="openAddDrawer">
+            <AppIcon name="plus" :size="16" />
+            <span>Add member</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="filter-bar">
+        <div class="field grow">
+          <label for="member-search">Search</label>
+          <div class="input-affix">
+            <span class="affix" aria-hidden="true"><AppIcon name="search" :size="16" /></span>
+            <input
+              id="member-search"
+              v-model="search"
+              type="search"
+              placeholder="Name or phone…"
+              autocomplete="off"
+            >
+          </div>
+        </div>
+        <button v-if="search" class="btn ghost" type="button" @click="search = ''">
+          Clear
+        </button>
+      </div>
 
       <LoadingState
         v-if="loading || !initialLoad"
         label="Loading members"
-        subtitle="Fetching the latest records from Firestore"
+        subtitle="Fetching the latest records"
       />
-      <p v-else-if="hasError" class="empty">{{ hasError }}</p>
-      <div v-else-if="members.length" class="table-wrap">
-        <table>
+      <EmptyState v-else-if="hasError" tone="error" title="Couldn't load members" :description="hasError" />
+      <div v-else-if="filteredRows.length" class="table-wrap">
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Name</th>
-              <th>Contact</th>
-              <th>Status</th>
-              <th>Due</th>
-              <th />
+              <th scope="col">Name</th>
+              <th scope="col">Contact</th>
+              <th scope="col">Status</th>
+              <th scope="col" class="num">Paid</th>
+              <th scope="col" class="num">Due</th>
+              <th scope="col"><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="member in members" :key="member.id">
-              <td>
+            <tr v-for="{ member, summary } in filteredRows" :key="member.id">
+              <td class="cell-primary">
                 <strong>{{ member.name }}</strong>
-                <div class="muted">{{ member.address }}</div>
+                <span v-if="member.address" class="muted">{{ member.address }}</span>
               </td>
-              <td>
-                <div>{{ member.phone }}</div>
-                <div class="muted">{{ member.email }}</div>
-              </td>
-              <td>
-                <span
-                  class="pill"
-                  :class="{ orange: getMemberPaymentSummary(member).status === 'Due' }"
-                >
-                  {{ getMemberPaymentSummary(member).status }}
+              <td data-label="Contact">
+                <span class="cell-stack">
+                  <a v-if="member.phone" :href="`tel:${member.phone}`" class="text-link">{{ member.phone }}</a>
+                  <span v-if="member.email" class="muted">{{ member.email }}</span>
+                  <span v-if="!member.phone && !member.email" class="muted">—</span>
                 </span>
               </td>
-              <td>{{ formatMoney(getMemberPaymentSummary(member).due) }}</td>
-              <td>
-                <div class="button-row">
-                  <button class="btn ghost" type="button" @click="openEditDrawer(member)">Edit</button>
-                  <button class="btn danger" type="button" @click="handleDelete(member)">Delete</button>
+              <td data-label="Status">
+                <span class="badge" :class="`badge-${statusTone(summary.status)}`">
+                  {{ summary.status }}
+                </span>
+              </td>
+              <td data-label="Paid" class="num">
+                <span class="cell-stack">
+                  <span>{{ formatMoney(summary.paidAmount) }}</span>
+                  <span v-if="summary.annualFee" class="muted">of {{ formatMoney(summary.annualFee) }}</span>
+                </span>
+              </td>
+              <td data-label="Due" class="num"><strong>{{ formatMoney(summary.due) }}</strong></td>
+              <td class="cell-actions">
+                <div class="row-actions">
+                  <button class="btn sm ghost" type="button" @click="openEditDrawer(member)">
+                    <AppIcon name="edit" :size="15" />
+                    <span>Edit</span>
+                  </button>
+                  <button class="btn sm danger" type="button" @click="handleDelete(member)">
+                    <AppIcon name="trash" :size="15" />
+                    <span>Delete</span>
+                  </button>
                 </div>
               </td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p v-else class="empty">No members yet. Add the first household member on the left.</p>
+      <EmptyState
+        v-else-if="search"
+        icon="search"
+        title="No matching members"
+        :description="`No member name or phone matches “${search}”.`"
+      >
+        <button class="btn secondary" type="button" @click="search = ''">Clear search</button>
+      </EmptyState>
+      <EmptyState v-else icon="users" title="No members yet" description="Add the first household member to start tracking dues.">
+        <button class="btn primary" type="button" @click="openAddDrawer">
+          <AppIcon name="plus" :size="16" />
+          <span>Add member</span>
+        </button>
+      </EmptyState>
     </section>
   </div>
 
   <SideDrawer
     v-model="drawerOpen"
+    :kicker="editing ? 'Edit record' : 'New record'"
     :title="editing ? 'Edit member' : 'Add member'"
-    description="Track household members and their dues"
+    description="Contact details and annual dues"
     @close="resetForm"
   >
     <MemberForm
@@ -270,6 +390,7 @@ const loading = computed(() => membersPending.value || incomePending.value)
       :busy="saving"
       :submit-label="editing ? 'Update member' : 'Add member'"
       @submit="handleSubmit"
+      @cancel="closeDrawer"
     />
   </SideDrawer>
 </template>

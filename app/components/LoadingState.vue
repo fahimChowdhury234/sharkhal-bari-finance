@@ -10,8 +10,8 @@ withDefaults(defineProps<{
 
 <template>
   <div class="loading-state" role="status" aria-live="polite" aria-busy="true">
-    <div class="loading-spinner" aria-hidden="true" />
-    <div class="loading-copy">
+    <div class="spinner" aria-hidden="true" />
+    <div>
       <strong>{{ label }}</strong>
       <p v-if="subtitle" class="muted">{{ subtitle }}</p>
     </div>

@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { todayIso } from '~/utils/formatDate'
+
 type MemberStatus = 'active' | 'inactive'
 
-interface MemberFormValue {
+type MemberFormValue = {
   name: string
   phone: string
   email: string
@@ -25,6 +27,7 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'submit', value: MemberFormValue): void
+  (event: 'cancel'): void
 }>()
 
 function createDefaults(): MemberFormValue {
@@ -33,7 +36,7 @@ function createDefaults(): MemberFormValue {
     phone: '',
     email: '',
     address: '',
-    joinDate: new Date().toISOString().slice(0, 10),
+    joinDate: todayIso(),
     monthlyDue: 0,
     annualDue: 0,
     paidAmount: 0,
@@ -95,17 +98,26 @@ function handleSubmit() {
 
       <div class="field">
         <label for="member-due">Monthly due</label>
-        <input id="member-due" v-model="form.monthlyDue" type="number" min="0" step="1" >
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="member-due" v-model="form.monthlyDue" type="number" inputmode="numeric" min="0" step="1">
+        </div>
       </div>
 
       <div class="field">
         <label for="member-annual-due">Annual subscription amount</label>
-        <input id="member-annual-due" v-model="form.annualDue" type="number" min="0" step="1" placeholder="1200">
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="member-annual-due" v-model="form.annualDue" type="number" inputmode="numeric" min="0" step="1" placeholder="1200">
+        </div>
       </div>
 
       <div class="field">
         <label for="member-paid-amount">Paid amount</label>
-        <input id="member-paid-amount" v-model="form.paidAmount" type="number" min="0" step="1" placeholder="1200">
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="member-paid-amount" v-model="form.paidAmount" type="number" inputmode="numeric" min="0" step="1" placeholder="1200">
+        </div>
       </div>
 
       <div class="field">
@@ -127,9 +139,12 @@ function handleSubmit() {
       <textarea id="member-notes" v-model="form.notes" placeholder="Any helpful context for this member"></textarea>
     </div>
 
-    <div class="button-row">
+    <div class="form-actions">
+      <button class="btn secondary" type="button" :disabled="busy" @click="emit('cancel')">
+        Cancel
+      </button>
       <button class="btn primary" type="submit" :disabled="busy">
-        {{ busy ? 'Saving...' : submitLabel }}
+        {{ busy ? 'Saving…' : submitLabel }}
       </button>
     </div>
   </form>

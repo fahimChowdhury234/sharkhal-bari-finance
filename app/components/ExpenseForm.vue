@@ -1,5 +1,7 @@
 <script setup lang="ts">
-interface ExpenseFormValue {
+import { todayIso } from '~/utils/formatDate'
+
+type ExpenseFormValue = {
   category: string
   amount: number
   paidAt: string
@@ -19,13 +21,14 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{
   (event: 'submit', value: ExpenseFormValue): void
+  (event: 'cancel'): void
 }>()
 
 function createDefaults(): ExpenseFormValue {
   return {
     category: '',
     amount: 0,
-    paidAt: new Date().toISOString().slice(0, 10),
+    paidAt: todayIso(),
     paidTo: '',
     method: 'Cash',
     notes: ''
@@ -62,7 +65,10 @@ function handleSubmit() {
 
       <div class="field">
         <label for="expense-amount">Amount</label>
-        <input id="expense-amount" v-model="form.amount" type="number" min="0" step="1" required>
+        <div class="input-affix">
+          <span class="affix" aria-hidden="true">৳</span>
+          <input id="expense-amount" v-model="form.amount" type="number" inputmode="numeric" min="0" step="1" required>
+        </div>
       </div>
 
       <div class="field">
@@ -77,7 +83,14 @@ function handleSubmit() {
 
       <div class="field">
         <label for="expense-method">Method</label>
-        <input id="expense-method" v-model="form.method" type="text" placeholder="Cash / Bank" required>
+        <input id="expense-method" v-model="form.method" type="text" list="expense-method-options" placeholder="Cash / Bank" required>
+        <datalist id="expense-method-options">
+          <option value="Cash" />
+          <option value="Bank" />
+          <option value="bKash" />
+          <option value="Nagad" />
+          <option value="Cheque" />
+        </datalist>
       </div>
     </div>
 
@@ -86,9 +99,12 @@ function handleSubmit() {
       <textarea id="expense-notes" v-model="form.notes" placeholder="What the expense covered"></textarea>
     </div>
 
-    <div class="button-row">
+    <div class="form-actions">
+      <button class="btn secondary" type="button" :disabled="busy" @click="emit('cancel')">
+        Cancel
+      </button>
       <button class="btn primary" type="submit" :disabled="busy">
-        {{ busy ? 'Saving...' : submitLabel }}
+        {{ busy ? 'Saving…' : submitLabel }}
       </button>
     </div>
   </form>
