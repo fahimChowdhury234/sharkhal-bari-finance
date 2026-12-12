@@ -18,12 +18,17 @@ type ListenerState = {
 
 const listenerState = new Map<string, ListenerState>()
 
-function cloneSeed<T>(rows: T[]) {
-  return rows.map((row) => ({ ...row }))
+function cloneSeed<T>(rows: T[], accountId: string) {
+  return rows.map((row) => ({ ...row, accountId })) as T[]
 }
 
 function now() {
   return new Date().toISOString()
+}
+
+function stripClientFields(payload: Record<string, unknown>) {
+  const { accountId: _accountId, ...rest } = payload
+  return rest
 }
 
 function sortByUpdatedAtDesc<T>(rows: T[]) {
@@ -38,28 +43,52 @@ function sortByUpdatedAtDesc<T>(rows: T[]) {
 
 export function useCollectionApi<T>(collectionName: CollectionName) {
   const seedData = financeSeed[collectionName] as T[]
-  const { activeAccountId } = useActiveAccount()
+  const { loaded: accountsLoaded, load: loadAccounts } = useAccounts()
+  const { activeAccountId, selectedAccountIds, ensureDefaultSelection } = useActiveAccount()
   const pending = ref(false)
   const error = ref<string | null>(null)
   const nuxtApp = useNuxtApp()
+  let loadToken = 0
 
-  function stateKey(accountId: string | null) {
-    return `finance-${accountId ?? 'none'}-${collectionName}`
+  function stateKey(accountId: string) {
+    return `finance-${accountId}-${collectionName}`
   }
 
-  function listenerKey(accountId: string | null) {
-    return `${accountId ?? 'none'}:${collectionName}`
+  function listenerKey(accountId: string) {
+    return `${accountId}:${collectionName}`
   }
 
-  function currentItems() {
-    return useState<T[]>(stateKey(activeAccountId.value), () => [])
+  function itemsStateFor(accountId: string) {
+    return useState<T[]>(stateKey(accountId), () => [])
   }
 
-  const items = computed({
-    get: () => currentItems().value,
-    set: (value: T[]) => {
-      currentItems().value = value
+  const items = computed<T[]>(() => {
+    const ids = selectedAccountIds.value
+    if (ids.length === 0) {
+      return []
     }
+
+    if (ids.length === 1 && ids[0]) {
+      return itemsStateFor(ids[0]).value
+    }
+
+    const merged: T[] = []
+    const seen = new Set<string>()
+
+    for (const accountId of ids) {
+      for (const entry of itemsStateFor(accountId).value) {
+        const record = entry as { id?: string; accountId?: string }
+        const key = `${record.accountId ?? accountId}:${record.id ?? ''}`
+        if (seen.has(key)) {
+          continue
+        }
+
+        seen.add(key)
+        merged.push(entry)
+      }
+    }
+
+    return sortByUpdatedAtDesc<T>(merged)
   })
 
   function getFirestore() {
@@ -70,19 +99,23 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
     return fsCollection(firestore, 'accounts', accountId, collectionName)
   }
 
-  function toRecord(id: string, data: Record<string, unknown>) {
+  function toRecord(id: string, accountId: string, data: Record<string, unknown>) {
     return {
+      ...data,
       id,
-      ...data
+      accountId
     } as T
   }
 
-  function syncFromSnapshot(snapshot: { docs: Array<{ id: string; data(): Record<string, unknown> }> }) {
-    const records = snapshot.docs.map((entry) => toRecord(entry.id, entry.data()))
-    currentItems().value = sortByUpdatedAtDesc<T>(records)
+  function syncFromSnapshot(
+    accountId: string,
+    snapshot: { docs: Array<{ id: string; data(): Record<string, unknown> }> }
+  ) {
+    const records = snapshot.docs.map((entry) => toRecord(entry.id, accountId, entry.data()))
+    itemsStateFor(accountId).value = sortByUpdatedAtDesc<T>(records)
   }
 
-  function stopListener(accountId: string | null) {
+  function stopListener(accountId: string) {
     const key = listenerKey(accountId)
     const existing = listenerState.get(key)
     if (existing) {
@@ -98,9 +131,6 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
       return existing.ready
     }
 
-    pending.value = true
-    error.value = null
-
     const state: ListenerState = {
       unsubscribe: () => {},
       ready: Promise.resolve()
@@ -111,22 +141,22 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
       state.unsubscribe = onSnapshot(
         accountCollectionRef(firestore, accountId),
         (snapshot) => {
-          syncFromSnapshot(snapshot)
+          syncFromSnapshot(accountId, snapshot)
           error.value = null
 
           if (!settled) {
             settled = true
-            pending.value = false
             resolve()
           }
         },
         (err) => {
-          error.value = err instanceof Error ? err.message : `Failed to load ${collectionName}`
-          pending.value = false
-
           if (!settled) {
             settled = true
+            state.unsubscribe()
+            listenerState.delete(key)
             reject(err)
+          } else {
+            error.value = err instanceof Error ? err.message : `Failed to load ${collectionName}`
           }
         }
       )
@@ -138,51 +168,107 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
   }
 
   async function load() {
-    const accountId = activeAccountId.value
+    const token = ++loadToken
 
-    if (!accountId) {
-      currentItems().value = []
+    if (!accountsLoaded.value) {
+      pending.value = true
+      await loadAccounts()
+      ensureDefaultSelection()
+      if (token !== loadToken) {
+        return
+      }
+    }
+
+    const ids = [...selectedAccountIds.value]
+
+    if (ids.length === 0) {
+      if (token === loadToken) {
+        pending.value = false
+        error.value = null
+      }
       return
     }
 
-    try {
-      const firestore = getFirestore()
-
-      if (!firestore) {
-        pending.value = true
-        error.value = null
-        if (!currentItems().value.length) {
-          currentItems().value = cloneSeed(seedData)
+    const firestore = getFirestore()
+    if (!firestore) {
+      error.value = null
+      for (const accountId of ids) {
+        const state = itemsStateFor(accountId)
+        if (!state.value.length) {
+          state.value = cloneSeed(seedData, accountId)
         }
-        return
       }
+      if (token === loadToken) {
+        pending.value = false
+      }
+      return
+    }
 
-      await startRealtimeSync(firestore, accountId)
+    const needsSync = ids.some((accountId) => !listenerState.has(listenerKey(accountId)))
+    if (needsSync) {
+      pending.value = true
+    }
+    error.value = null
+
+    try {
+      await Promise.all(ids.map((accountId) => startRealtimeSync(firestore, accountId)))
     } catch (err) {
-      error.value = err instanceof Error ? err.message : `Failed to load ${collectionName}`
+      if (token === loadToken) {
+        error.value = err instanceof Error ? err.message : `Failed to load ${collectionName}`
+      }
     } finally {
-      pending.value = false
+      if (token === loadToken) {
+        pending.value = false
+      }
     }
   }
 
-  watch(activeAccountId, (next, previous) => {
-    if (previous) {
-      stopListener(previous)
-    }
-    if (next) {
+  let previousAccountIds = [...selectedAccountIds.value]
+
+  watch(
+    () => selectedAccountIds.value.join(','),
+    () => {
+      const nextIds = [...selectedAccountIds.value]
+      const nextSet = new Set(nextIds)
+
+      for (const previousId of previousAccountIds) {
+        if (!nextSet.has(previousId)) {
+          stopListener(previousId)
+        }
+      }
+
+      previousAccountIds = nextIds
       load()
     }
-  })
+  )
 
-  async function createOne(payload: Record<string, unknown>) {
-    const accountId = activeAccountId.value
+  function findRecordAccountId(id: string) {
+    const matches = new Set<string>()
+    for (const accountId of selectedAccountIds.value) {
+      const hasMatch = itemsStateFor(accountId).value.some(
+        (item) => (item as { id?: string }).id === id
+      )
+      if (hasMatch) {
+        matches.add(accountId)
+      }
+    }
+
+    if (matches.size === 1) {
+      return Array.from(matches)[0] ?? null
+    }
+
+    return null
+  }
+
+  async function createOne(payload: Record<string, unknown>, targetAccountId?: string) {
+    const accountId = targetAccountId ?? activeAccountId.value
     if (!accountId) {
       throw new Error('Select an account before adding records.')
     }
 
     const firestore = getFirestore()
     const record = {
-      ...payload,
+      ...stripClientFields(payload),
       createdAt: now(),
       updatedAt: now()
     }
@@ -190,10 +276,12 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
     if (!firestore) {
       const localRecord = {
         id: `${collectionName}-${Math.random().toString(36).slice(2, 10)}`,
+        accountId,
         ...record
       } as T
 
-      currentItems().value = sortByUpdatedAtDesc([localRecord, ...currentItems().value])
+      const state = itemsStateFor(accountId)
+      state.value = sortByUpdatedAtDesc([localRecord, ...state.value])
       return
     }
 
@@ -205,28 +293,30 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
     await load()
   }
 
-  async function updateOne(id: string, payload: Record<string, unknown>) {
-    const accountId = activeAccountId.value
+  async function updateOne(id: string, payload: Record<string, unknown>, targetAccountId?: string) {
+    const accountId = targetAccountId ?? activeAccountId.value ?? findRecordAccountId(id)
     if (!accountId) {
       throw new Error('Select an account before editing records.')
     }
 
     const firestore = getFirestore()
     const updatedFields = {
-      ...payload,
+      ...stripClientFields(payload),
       updatedAt: now()
     }
 
     if (!firestore) {
-      currentItems().value = sortByUpdatedAtDesc(
-        currentItems().value.map((item) => {
+      const state = itemsStateFor(accountId)
+      state.value = sortByUpdatedAtDesc(
+        state.value.map((item) => {
           if ((item as { id: string }).id !== id) {
             return item
           }
 
           return {
             ...item,
-            ...updatedFields
+            ...updatedFields,
+            accountId
           } as T
         })
       )
@@ -237,8 +327,8 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
     await load()
   }
 
-  async function removeOne(id: string) {
-    const accountId = activeAccountId.value
+  async function removeOne(id: string, targetAccountId?: string) {
+    const accountId = targetAccountId ?? activeAccountId.value ?? findRecordAccountId(id)
     if (!accountId) {
       throw new Error('Select an account before removing records.')
     }
@@ -246,7 +336,8 @@ export function useCollectionApi<T>(collectionName: CollectionName) {
     const firestore = getFirestore()
 
     if (!firestore) {
-      currentItems().value = currentItems().value.filter((item) => (item as { id: string }).id !== id)
+      const state = itemsStateFor(accountId)
+      state.value = state.value.filter((item) => (item as { id: string }).id !== id)
       return
     }
 

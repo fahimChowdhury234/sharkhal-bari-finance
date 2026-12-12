@@ -20,16 +20,57 @@ const {
   pending: incomePending,
   error: incomeError
 } = useCollectionApi<IncomeRecord>('income')
+const { items: accounts } = useAccounts()
+const {
+  hasSelection,
+  isMultiAccount,
+  selectedAccounts,
+  getAccountLabel,
+  getDefaultWriteAccountId,
+  selectAllAccounts
+} = useActiveAccount()
 
 const formKey = ref(0)
 const saving = ref(false)
 const editing = ref<MemberRecord | null>(null)
+const targetAccountId = ref('')
 const drawerOpen = ref(false)
 const initialLoad = ref(false)
 const search = ref('')
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
+
+const writeAccountOptions = computed(() =>
+  selectedAccounts.value.length ? selectedAccounts.value : accounts.value
+)
+
+const showDrawerAccountPicker = computed(() =>
+  !editing.value && (isMultiAccount.value || !hasSelection.value) && writeAccountOptions.value.length > 0
+)
+
+const drawerDescription = computed(() => {
+  if (editing.value && isMultiAccount.value) {
+    const label = getAccountLabel(editing.value.accountId)
+    if (label) {
+      return `Account · ${label}`
+    }
+  }
+  return 'Contact details and annual dues'
+})
+
+watch(
+  writeAccountOptions,
+  (options) => {
+    if (!drawerOpen.value || editing.value) {
+      return
+    }
+    if (!options.some((account) => account.id === targetAccountId.value)) {
+      targetAccountId.value = getDefaultWriteAccountId() ?? options[0]?.id ?? ''
+    }
+  },
+  { deep: false }
+)
 
 onMounted(async () => {
   if (route.query.new) {
@@ -45,16 +86,25 @@ function normalizeName(value?: string | null) {
   return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
 }
 
-const memberNameSet = computed(() => new Set(members.value.map((member) => normalizeName(member.name))))
+function memberScopeKey(accountId?: string | null, name?: string | null) {
+  const normalized = normalizeName(name)
+  return normalized ? `${accountId ?? ''}::${normalized}` : ''
+}
+
+const memberNameSet = computed(() => new Set(
+  members.value
+    .map((member) => memberScopeKey(member.accountId, member.name))
+    .filter(Boolean)
+))
 
 function isSubscriptionIncome(entry: IncomeRecord) {
-  const sourceKey = normalizeName(entry.memberName || entry.source)
+  const sourceKey = memberScopeKey(entry.accountId, entry.memberName || entry.source)
 
   return Boolean(
     entry.memberName ||
     (entry.annualDue ?? 0) > 0 ||
     normalizeName(entry.category).includes('annual') ||
-    memberNameSet.value.has(sourceKey)
+    (sourceKey && memberNameSet.value.has(sourceKey))
   )
 }
 
@@ -66,7 +116,7 @@ const paymentSummaryByMember = computed(() => {
       continue
     }
 
-    const key = normalizeName(entry.memberName || entry.source)
+    const key = memberScopeKey(entry.accountId, entry.memberName || entry.source)
     if (!key) {
       continue
     }
@@ -81,8 +131,8 @@ const paymentSummaryByMember = computed(() => {
 })
 
 function getMemberPaymentSummary(member: MemberRecord) {
-  const key = normalizeName(member.name)
-  const summary = paymentSummaryByMember.value.get(key)
+  const key = memberScopeKey(member.accountId, member.name)
+  const summary = key ? paymentSummaryByMember.value.get(key) : undefined
   const annualFee = member.annualDue ?? summary?.annualFee ?? 0
   const paidAmount = summary?.paidAmount ?? member.paidAmount ?? 0
   const due = annualFee > 0 ? Math.max(annualFee - paidAmount, 0) : (member.monthlyDue ?? 0)
@@ -153,36 +203,41 @@ function statusTone(status: string) {
 const editingValues = computed(() => (editing.value ? getEditValues(editing.value) : undefined))
 
 function exportMembersCsv() {
+  const includeAccount = isMultiAccount.value
+  const headers = includeAccount
+    ? ['Account', 'Name', 'Contact', 'Annual Fee', 'Paid', 'Due']
+    : ['Name', 'Contact', 'Annual Fee', 'Paid', 'Due']
+
   const rows = memberRows.value.map(({ member, summary }) => {
-    return [
+    const baseRow = [
       member.name,
       formatContact(member),
       summary.annualFee || '',
       summary.paidAmount || '',
       summary.due
     ]
+    return includeAccount ? [getAccountLabel(member.accountId), ...baseRow] : baseRow
   })
 
-  downloadCsv(
-    `members-${todayIso()}.csv`,
-    ['Name', 'Contact', 'Annual Fee', 'Paid', 'Due'],
-    rows
-  )
+  downloadCsv(`members-${todayIso()}.csv`, headers, rows)
 }
 
 function resetForm() {
   editing.value = null
+  targetAccountId.value = ''
   formKey.value += 1
 }
 
 function openAddDrawer() {
   editing.value = null
+  targetAccountId.value = getDefaultWriteAccountId() ?? writeAccountOptions.value[0]?.id ?? ''
   formKey.value += 1
   drawerOpen.value = true
 }
 
 function openEditDrawer(member: MemberRecord) {
   editing.value = cloneMember(member)
+  targetAccountId.value = member.accountId ?? ''
   formKey.value += 1
   drawerOpen.value = true
 }
@@ -197,10 +252,10 @@ async function handleSubmit(payload: Record<string, unknown>) {
 
   try {
     if (editing.value) {
-      await updateOne(editing.value.id, payload)
+      await updateOne(editing.value.id, payload, editing.value.accountId)
       toast.success('Member updated.')
     } else {
-      await createOne(payload)
+      await createOne(payload, targetAccountId.value || undefined)
       toast.success('Member added.')
     }
 
@@ -218,9 +273,9 @@ async function handleDelete(member: MemberRecord) {
   }
 
   try {
-    await removeOne(member.id)
+    await removeOne(member.id, member.accountId)
     toast.success('Member deleted.')
-    if (editing.value?.id === member.id) {
+    if (editing.value?.id === member.id && editing.value?.accountId === member.accountId) {
       closeDrawer()
     }
   } catch (err) {
@@ -307,11 +362,23 @@ const loading = computed(() => membersPending.value || incomePending.value)
         subtitle="Fetching the latest records"
       />
       <EmptyState v-else-if="hasError" tone="error" title="Couldn't load members" :description="hasError" />
+      <EmptyState
+        v-else-if="!hasSelection && accounts.length"
+        icon="calendar"
+        title="No account selected"
+        description="Choose one or more accounts from the selector above to view members."
+      >
+        <button class="btn primary" type="button" @click="selectAllAccounts">
+          <AppIcon name="check" :size="16" />
+          <span>Select all accounts</span>
+        </button>
+      </EmptyState>
       <div v-else-if="filteredRows.length" class="table-wrap">
         <table class="data-table">
           <thead>
             <tr>
               <th scope="col">Name</th>
+              <th v-if="isMultiAccount" scope="col">Account</th>
               <th scope="col">Contact</th>
               <th scope="col">Status</th>
               <th scope="col" class="num">Paid</th>
@@ -320,10 +387,13 @@ const loading = computed(() => membersPending.value || incomePending.value)
             </tr>
           </thead>
           <tbody>
-            <tr v-for="{ member, summary } in filteredRows" :key="member.id">
+            <tr v-for="{ member, summary } in filteredRows" :key="`${member.accountId ?? ''}:${member.id}`">
               <td class="cell-primary">
                 <strong>{{ member.name }}</strong>
                 <span v-if="member.address" class="muted">{{ member.address }}</span>
+              </td>
+              <td v-if="isMultiAccount" data-label="Account" class="nowrap">
+                <span class="account-tag">{{ getAccountLabel(member.accountId) || '—' }}</span>
               </td>
               <td data-label="Contact">
                 <span class="cell-stack">
@@ -381,9 +451,18 @@ const loading = computed(() => membersPending.value || incomePending.value)
     v-model="drawerOpen"
     :kicker="editing ? 'Edit record' : 'New record'"
     :title="editing ? 'Edit member' : 'Add member'"
-    description="Contact details and annual dues"
+    :description="drawerDescription"
     @close="resetForm"
   >
+    <div v-if="showDrawerAccountPicker" class="field drawer-account-field">
+      <label for="member-target-account">Account</label>
+      <select id="member-target-account" v-model="targetAccountId" required>
+        <option v-for="account in writeAccountOptions" :key="account.id" :value="account.id">
+          {{ account.label }}
+        </option>
+      </select>
+    </div>
+
     <MemberForm
       :key="formKey"
       :initial-values="editingValues"

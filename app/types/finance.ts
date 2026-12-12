@@ -12,6 +12,7 @@ export interface Account {
 
 export interface MemberRecord {
   id: string
+  accountId?: string
   name: string
   phone: string
   email: string
@@ -30,6 +31,7 @@ export interface MemberRecord {
 
 export interface IncomeRecord {
   id: string
+  accountId?: string
   source: string
   category: string
   amount: number
@@ -46,6 +48,7 @@ export interface IncomeRecord {
 
 export interface ExpenseRecord {
   id: string
+  accountId?: string
   category: string
   amount: number
   paidAt: string

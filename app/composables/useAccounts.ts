@@ -27,6 +27,7 @@ function sortByStartDateDesc(rows: Account[]) {
 
 export function useAccounts() {
   const items = useState<Account[]>('finance-accounts', () => [])
+  const loaded = useState('finance-accounts-loaded', () => false)
   const pending = ref(false)
   const error = ref<string | null>(null)
   const nuxtApp = useNuxtApp()
@@ -63,6 +64,7 @@ export function useAccounts() {
         fsCollection(firestore, ACCOUNTS_COLLECTION),
         (snapshot) => {
           syncFromSnapshot(snapshot)
+          loaded.value = true
           error.value = null
 
           if (!settled) {
@@ -95,6 +97,7 @@ export function useAccounts() {
       if (!firestore) {
         pending.value = true
         error.value = null
+        loaded.value = true
         return
       }
 
@@ -163,5 +166,5 @@ export function useAccounts() {
     await load()
   }
 
-  return { items, pending, error, load, createOne, updateOne, removeOne }
+  return { items, loaded, pending, error, load, createOne, updateOne, removeOne }
 }

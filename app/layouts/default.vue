@@ -46,10 +46,8 @@ const today = formatDisplayDate(new Date())
 const { isDark, toggleTheme } = useThemeMode()
 
 const { items: accounts, load: loadAccounts } = useAccounts()
-const { activeAccountId, setActiveAccount } = useActiveAccount()
+const { eyebrowLabel, setActiveAccount, ensureDefaultSelection } = useActiveAccount()
 const nuxtApp = useNuxtApp()
-
-const activeAccount = computed(() => accounts.value.find((account) => account.id === activeAccountId.value))
 
 const userInitials = computed(() => {
   const email = user.value?.email
@@ -68,18 +66,8 @@ onMounted(async () => {
     }
   }
 
-  if (!activeAccountId.value) {
-    const active = accounts.value.find((account) => account.isActive)
-    if (active) {
-      setActiveAccount(active.id)
-    }
-  }
+  ensureDefaultSelection()
 })
-
-function handleAccountChange(event: Event) {
-  const id = (event.target as HTMLSelectElement).value
-  setActiveAccount(id || null)
-}
 
 // Off-canvas navigation for tablet and mobile widths.
 const navOpen = ref(false)
@@ -201,7 +189,7 @@ const navItems: { to: string; label: string; icon: IconName }[] = [
         <div class="page-heading">
           <p class="eyebrow">
             <ClientOnly fallback="Account">
-              {{ activeAccount ? `Account · ${activeAccount.label}` : 'No account selected' }}
+              {{ eyebrowLabel }}
             </ClientOnly>
           </p>
           <h1 class="page-title">{{ pageMeta.title }}</h1>
@@ -209,19 +197,7 @@ const navItems: { to: string; label: string; icon: IconName }[] = [
         </div>
 
         <div class="page-tools">
-          <label class="select-chip">
-            <AppIcon name="calendar" :size="16" />
-            <span class="sr-only">Active account</span>
-            <ClientOnly>
-              <select :value="activeAccountId ?? ''" @change="handleAccountChange">
-                <option value="" disabled>Select account</option>
-                <option v-for="account in accounts" :key="account.id" :value="account.id">
-                  {{ account.label }}
-                </option>
-              </select>
-              <template #fallback><select disabled><option>Loading…</option></select></template>
-            </ClientOnly>
-          </label>
+          <AccountSelector />
           <span class="chip date-chip">{{ today }}</span>
           <button
             class="icon-btn theme-toggle"

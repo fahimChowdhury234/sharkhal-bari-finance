@@ -13,7 +13,21 @@ const {
   pending,
   error
 } = useAccounts()
-const { activeAccountId, setActiveAccount } = useActiveAccount()
+const {
+  activeAccountId,
+  selectedAccountIds,
+  selectedAccounts,
+  isAllSelected,
+  isPartiallySelected,
+  isMultiAccount,
+  setActiveAccount,
+  selectAllAccounts,
+  toggleAllAccounts,
+  toggleAccount,
+  isAccountSelected,
+  ensureDefaultSelection,
+  removeDeletedAccount
+} = useActiveAccount()
 const nuxtApp = useNuxtApp()
 const toast = useToast()
 
@@ -40,12 +54,7 @@ onMounted(async () => {
   await loadAccounts()
   initialLoad.value = true
 
-  if (!activeAccountId.value) {
-    const active = accounts.value.find((account) => account.isActive)
-    if (active) {
-      setActiveAccount(active.id)
-    }
-  }
+  ensureDefaultSelection()
 
   const firestore = nuxtApp.$firestore
   if (firestore) {
@@ -118,9 +127,7 @@ async function handleDelete(account: Account) {
   try {
     await removeOne(account.id)
     toast.success('Account deleted.')
-    if (activeAccountId.value === account.id) {
-      setActiveAccount(null)
-    }
+    removeDeletedAccount(account.id)
   } catch (err) {
     toast.error(errorMessage(err, 'Could not delete account. Please try again.'))
   }
@@ -130,6 +137,27 @@ function handleSetActive(account: Account) {
   setActiveAccount(account.id)
   toast.info(`Switched to ${account.label}.`)
 }
+
+function handleSelectAll() {
+  selectAllAccounts()
+  toast.info(`Viewing all ${accounts.value.length} accounts.`)
+}
+
+const selectionBannerText = computed(() => {
+  if (selectedAccounts.value.length === 0) {
+    return 'No accounts selected — check one or more accounts below to view their data.'
+  }
+
+  if (selectedAccounts.value.length === 1) {
+    return `Viewing ${selectedAccounts.value[0]?.label}`
+  }
+
+  if (isAllSelected.value) {
+    return `Viewing all ${selectedAccounts.value.length} accounts combined`
+  }
+
+  return `Viewing ${selectedAccounts.value.length} accounts: ${selectedAccounts.value.map((account) => account.label).join(', ')}`
+})
 
 async function handleMigrate() {
   const firestore = nuxtApp.$firestore
@@ -157,15 +185,37 @@ async function handleMigrate() {
       <header class="card-header">
         <div>
           <h2 class="card-title">Yearly accounts</h2>
-          <p class="card-subtitle">Each account keeps its own members, income, and expense records</p>
+          <p class="card-subtitle">Each account keeps its own members, income, and expense records — select one, several, or all to view combined data</p>
         </div>
         <div class="header-actions">
+          <button
+            v-if="accounts.length > 1 && !isAllSelected"
+            class="btn secondary"
+            type="button"
+            @click="handleSelectAll"
+          >
+            <AppIcon name="check" :size="16" />
+            <span>Select all</span>
+          </button>
           <button class="btn primary" type="button" @click="openAddDrawer">
             <AppIcon name="plus" :size="16" />
             <span>New account</span>
           </button>
         </div>
       </header>
+
+      <div v-if="accounts.length > 1 && initialLoad && !pending && !error" class="account-selection-bar">
+        <label class="account-select-all-toggle">
+          <input
+            type="checkbox"
+            :checked="isAllSelected"
+            :indeterminate.prop="isPartiallySelected"
+            @change="toggleAllAccounts"
+          >
+          <span>All accounts ({{ selectedAccountIds.length }}/{{ accounts.length }})</span>
+        </label>
+        <span class="muted account-selection-summary">{{ selectionBannerText }}</span>
+      </div>
 
       <LoadingState
         v-if="pending || !initialLoad"
@@ -184,17 +234,27 @@ async function handleMigrate() {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="account in accounts" :key="account.id" :class="{ 'is-current': activeAccountId === account.id }">
+            <tr v-for="account in accounts" :key="account.id" :class="{ 'is-current': isAccountSelected(account.id) }">
               <td class="cell-primary">
-                <strong>{{ account.label }}</strong>
-                <span v-if="account.isActive" class="muted">Default account</span>
+                <label class="account-row-check">
+                  <input
+                    type="checkbox"
+                    :checked="isAccountSelected(account.id)"
+                    :aria-label="`Select ${account.label}`"
+                    @change="toggleAccount(account.id)"
+                  >
+                  <span>
+                    <strong>{{ account.label }}</strong>
+                    <span v-if="account.isActive" class="muted">Default account</span>
+                  </span>
+                </label>
               </td>
               <td data-label="Date range" class="nowrap">
                 {{ formatDisplayDate(account.startDate) }} – {{ formatDisplayDate(account.endDate) }}
               </td>
               <td data-label="Status">
-                <span class="badge" :class="activeAccountId === account.id ? 'badge-success' : 'badge-neutral'">
-                  {{ activeAccountId === account.id ? 'Viewing now' : 'Not selected' }}
+                <span class="badge" :class="isAccountSelected(account.id) ? 'badge-success' : 'badge-neutral'">
+                  {{ isAccountSelected(account.id) ? 'Viewing now' : 'Not selected' }}
                 </span>
               </td>
               <td class="cell-actions">
@@ -205,7 +265,7 @@ async function handleMigrate() {
                     type="button"
                     @click="handleSetActive(account)"
                   >
-                    Switch
+                    {{ isMultiAccount ? 'View only' : 'Switch' }}
                   </button>
                   <button class="btn sm ghost" type="button" @click="openEditDrawer(account)">
                     <AppIcon name="edit" :size="15" />
@@ -252,7 +312,9 @@ async function handleMigrate() {
           >
             {{ migrating ? 'Migrating…' : 'Migrate into active account' }}
           </button>
-          <span v-if="!activeAccountId" class="muted">Select or create an account above first.</span>
+          <span v-if="!activeAccountId" class="muted">
+            {{ isMultiAccount ? 'Switch to a single account above to migrate legacy data into it.' : 'Select or create an account above first.' }}
+          </span>
         </div>
       </div>
     </section>

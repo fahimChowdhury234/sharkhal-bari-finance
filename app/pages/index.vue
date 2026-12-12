@@ -7,6 +7,8 @@ import { formatMoney } from '~/utils/formatMoney'
 const membersState = useCollectionApi<MemberRecord>('members')
 const incomeState = useCollectionApi<IncomeRecord>('income')
 const expenseState = useCollectionApi<ExpenseRecord>('expense')
+const { items: accounts } = useAccounts()
+const { hasSelection, isMultiAccount, getAccountLabel, selectAllAccounts } = useActiveAccount()
 
 const members = computed(() => membersState.items.value)
 const income = computed(() => incomeState.items.value)
@@ -81,6 +83,18 @@ onMounted(async () => {
     :description="loadError"
   />
 
+  <EmptyState
+    v-else-if="!hasSelection && accounts.length"
+    icon="calendar"
+    title="No account selected"
+    description="Choose one or more accounts from the selector above to view the dashboard."
+  >
+    <button class="btn primary" type="button" @click="selectAllAccounts">
+      <AppIcon name="check" :size="16" />
+      <span>Select all accounts</span>
+    </button>
+  </EmptyState>
+
   <div v-else class="stack">
     <section class="stat-grid" aria-label="Summary">
       <StatCard
@@ -108,11 +122,13 @@ onMounted(async () => {
         </header>
 
         <ul v-if="recentIncome.length" class="recent-list">
-          <li v-for="entry in recentIncome" :key="entry.id" class="recent-item">
+          <li v-for="entry in recentIncome" :key="`${entry.accountId ?? ''}:${entry.id}`" class="recent-item">
             <span class="recent-icon tone-brand"><AppIcon name="income" :size="16" /></span>
             <div class="recent-copy">
               <strong>{{ entry.source }}</strong>
-              <span class="muted">{{ entry.category }} · {{ formatDisplayDate(entry.receivedAt) }}</span>
+              <span class="muted">
+                {{ entry.category }}<template v-if="isMultiAccount && getAccountLabel(entry.accountId)"> · {{ getAccountLabel(entry.accountId) }}</template> · {{ formatDisplayDate(entry.receivedAt) }}
+              </span>
             </div>
             <span class="recent-amount num">+{{ formatMoney(entry.amount) }}</span>
           </li>
@@ -133,11 +149,13 @@ onMounted(async () => {
         </header>
 
         <ul v-if="recentExpense.length" class="recent-list">
-          <li v-for="entry in recentExpense" :key="entry.id" class="recent-item">
+          <li v-for="entry in recentExpense" :key="`${entry.accountId ?? ''}:${entry.id}`" class="recent-item">
             <span class="recent-icon tone-accent"><AppIcon name="expense" :size="16" /></span>
             <div class="recent-copy">
               <strong>{{ entry.category }}</strong>
-              <span class="muted">{{ entry.paidTo }} · {{ formatDisplayDate(entry.paidAt) }}</span>
+              <span class="muted">
+                {{ entry.paidTo }}<template v-if="isMultiAccount && getAccountLabel(entry.accountId)"> · {{ getAccountLabel(entry.accountId) }}</template> · {{ formatDisplayDate(entry.paidAt) }}
+              </span>
             </div>
             <span class="recent-amount num">−{{ formatMoney(entry.amount) }}</span>
           </li>
